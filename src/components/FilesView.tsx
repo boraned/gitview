@@ -9,6 +9,7 @@ import { api, errorText } from '../lib/api';
 import { bytes, num, shortDir, splitPath, STATUS_LABEL, timeAgo } from '../lib/format';
 import { tokenize, type TokenLines } from '../lib/highlight';
 import { renderText } from './DiffView';
+import { useChunks } from '../lib/chunks';
 import { FileIcon, Spinner, StatusBadge } from './bits';
 
 const AUTO_EXPAND = 400; // listings up to this many files open fully; bigger ones start at the top level
@@ -79,12 +80,14 @@ function TextViewer({ content, prefs, themeVersion }: { content: FileContent; pr
       cancelled = true;
     };
   }, [text, content.language, themeVersion]);
+  const chunks = useChunks(lines.length, content.path, 500);
   if (!text) return <div className="diff-note">This file is empty.</div>;
   return (
     <div className={`diff unified viewer ${prefs.wrap ? 'wrap' : ''}`} style={{ fontSize: prefs.codeSize }}>
-      {lines.map((line, i) => (
+      {lines.slice(0, chunks.shown).map((line, i) => (
         <TextLine key={i} no={i + 1} text={line} tokens={tokens?.[i]} />
       ))}
+      {chunks.sentinel}
     </div>
   );
 }
@@ -429,6 +432,8 @@ export function FilesView({ project, listing, error, statuses, activeRoot, prefs
     setToggled(keys);
   }, [autoOpen, folders, trees]);
 
+  const listChunks = useChunks(rows.length, `${project.id}:${activeRoot}:${query}`, 400);
+  const ensureRow = listChunks.ensure;
   const scrollTo = (key: string) =>
     requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest' }));
 
@@ -441,9 +446,10 @@ export function FilesView({ project, listing, error, statuses, activeRoot, prefs
     do j += delta;
     while (j >= 0 && j < rows.length && rows[j].kind !== 'file');
     if (j < 0 || j >= rows.length) return;
+    ensureRow(j);
     setSelected(rows[j].key);
     scrollTo(rows[j].key);
-  }, [rows, cursor]);
+  }, [rows, cursor, ensureRow]);
 
   // expand / collapse the folder that holds the selected file
   const parentKey = useMemo(() => {
@@ -552,7 +558,7 @@ export function FilesView({ project, listing, error, statuses, activeRoot, prefs
             <div className="muted">{query ? 'Try another name or path.' : 'Files you add to it will show up here.'}</div>
           </div>
         ) : (
-          rows.map((row) => {
+          rows.slice(0, listChunks.shown).map((row) => {
             if (row.kind === 'root') {
               return (
                 <button key={row.key} className="group-head" onClick={() => toggle(row.key)} title={row.folder.path}>
@@ -599,6 +605,7 @@ export function FilesView({ project, listing, error, statuses, activeRoot, prefs
             );
           })
         )}
+        {listing && !error ? listChunks.sentinel : null}
       </div>
       <div className="list-foot">
         <span><kbd>↑</kbd><kbd>↓</kbd> move</span>

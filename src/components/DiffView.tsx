@@ -2,12 +2,19 @@ import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronsUpDown, FoldVertical } from 'lucide-react';
 import type { ThemedToken } from '@shikijs/core';
 import type { Detail, Prefs } from '../types';
-import { buildDiff, toSplit, type Line, type Range } from '../lib/diff';
+import { buildDiff, toSplit, type Hunk, type Line, type Range, type SplitRow } from '../lib/diff';
+import { useChunks } from '../lib/chunks';
 import { tokenize, type TokenLines } from '../lib/highlight';
 import { bytes } from '../lib/format';
 import { FileIcon, Spinner } from './bits';
 
 const FULL = 1_000_000;
+
+type Item =
+  | { t: 'gap'; k: string; count: number }
+  | { t: 'head'; k: string; hunk: Hunk }
+  | { t: 'split'; k: string; row: SplitRow }
+  | { t: 'line'; k: string; line: Line };
 
 export function renderText(text: string, tokens: ThemedToken[] | undefined, marks: Range[] | undefined): ReactNode {
   const segments: { text: string; color?: string; italic?: boolean; bold?: boolean }[] = tokens?.length
@@ -129,6 +136,24 @@ export function DiffBody({ detail, prefs, themeVersion }: { detail: Detail; pref
     };
   }, [detail, oldText, newText, themeVersion]);
 
+  // A file that exists on only one side has nothing to compare against: one column reads better.
+  const split = prefs.diffView === 'split' && detail.oldExists && detail.newExists;
+
+  // one flat list (gaps, hunk heads, rows) so long diffs render in chunks as the reader scrolls
+  const items = useMemo<Item[]>(() => {
+    const out: Item[] = [];
+    if (!model) return out;
+    model.hunks.forEach((hunk, hi) => {
+      if (hunk.gapBefore > 0) out.push({ t: 'gap', k: `g${hi}`, count: hunk.gapBefore });
+      if (!expanded) out.push({ t: 'head', k: `h${hi}`, hunk });
+      if (split) toSplit(hunk.lines).forEach((row, ri) => out.push({ t: 'split', k: `${hi}:${ri}`, row }));
+      else hunk.lines.forEach((line, li) => out.push({ t: 'line', k: `${hi}:${li}`, line }));
+    });
+    if (model.gapAfter > 0) out.push({ t: 'gap', k: 'end', count: model.gapAfter });
+    return out;
+  }, [model, split, expanded]);
+  const chunks = useChunks(items.length, `${detail.path}:${detail.compare ?? ''}:${split}:${expanded}`);
+
   if (detail.kind === 'complex') return <AssetCard detail={detail} />;
   if (!model) return null;
 
@@ -144,8 +169,6 @@ export function DiffBody({ detail, prefs, themeVersion }: { detail: Detail; pref
   }
 
   const expand = () => setExpanded(true);
-  // A file that exists on only one side has nothing to compare against: one column reads better.
-  const split = prefs.diffView === 'split' && detail.oldExists && detail.newExists;
 
   return (
     <div className={`diff ${split ? 'split' : 'unified'} ${prefs.wrap ? 'wrap' : ''}`} style={{ fontSize: prefs.codeSize }}>
@@ -154,40 +177,36 @@ export function DiffBody({ detail, prefs, themeVersion }: { detail: Detail; pref
           <FoldVertical size={13} /> <span>Collapse unchanged lines</span>
         </button>
       ) : null}
-      {model.hunks.map((hunk, hi) => (
-        <section className="hunk" key={hi}>
-          <Gap count={hunk.gapBefore} onExpand={expand} />
-          {!expanded ? (
-            <div className="hunk-head">
-              @@ −{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
+      {items.slice(0, chunks.shown).map((item) =>
+        item.t === 'gap' ? (
+          <Gap key={item.k} count={item.count} onExpand={expand} />
+        ) : item.t === 'head' ? (
+          <div className="hunk-head" key={item.k}>
+            @@ −{item.hunk.oldStart},{item.hunk.oldLines} +{item.hunk.newStart},{item.hunk.newLines} @@
+          </div>
+        ) : item.t === 'split' ? (
+          <div className="row" key={item.k}>
+            <div className={`cell ${item.row.left ? item.row.left.kind : 'empty'}`}>
+              <span className="ln">{item.row.left?.oldNo ?? ''}</span>
+              <span className="sign">{item.row.left?.kind === 'del' ? '−' : ''}</span>
+              {item.row.left ? <Code line={item.row.left} tokens={tokens.old} side="old" /> : <span className="code" />}
             </div>
-          ) : null}
-          {split
-            ? toSplit(hunk.lines).map((row, ri) => (
-                <div className="row" key={ri}>
-                  <div className={`cell ${row.left ? row.left.kind : 'empty'}`}>
-                    <span className="ln">{row.left?.oldNo ?? ''}</span>
-                    <span className="sign">{row.left?.kind === 'del' ? '−' : ''}</span>
-                    {row.left ? <Code line={row.left} tokens={tokens.old} side="old" /> : <span className="code" />}
-                  </div>
-                  <div className={`cell ${row.right ? row.right.kind : 'empty'}`}>
-                    <span className="ln">{row.right?.newNo ?? ''}</span>
-                    <span className="sign">{row.right?.kind === 'add' ? '+' : ''}</span>
-                    {row.right ? <Code line={row.right} tokens={tokens.new} side="new" /> : <span className="code" />}
-                  </div>
-                </div>
-              ))
-            : hunk.lines.map((line, li) => (
-                <div className={`row ${line.kind}`} key={li}>
-                  <span className="ln">{line.oldNo ?? ''}</span>
-                  <span className="ln">{line.newNo ?? ''}</span>
-                  <span className="sign">{line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ''}</span>
-                  <Code line={line} tokens={line.kind === 'del' ? tokens.old : tokens.new} side={line.kind === 'del' ? 'old' : 'new'} />
-                </div>
-              ))}
-        </section>
-      ))}
-      <Gap count={model.gapAfter} onExpand={expand} />
+            <div className={`cell ${item.row.right ? item.row.right.kind : 'empty'}`}>
+              <span className="ln">{item.row.right?.newNo ?? ''}</span>
+              <span className="sign">{item.row.right?.kind === 'add' ? '+' : ''}</span>
+              {item.row.right ? <Code line={item.row.right} tokens={tokens.new} side="new" /> : <span className="code" />}
+            </div>
+          </div>
+        ) : (
+          <div className={`row ${item.line.kind}`} key={item.k}>
+            <span className="ln">{item.line.oldNo ?? ''}</span>
+            <span className="ln">{item.line.newNo ?? ''}</span>
+            <span className="sign">{item.line.kind === 'add' ? '+' : item.line.kind === 'del' ? '−' : ''}</span>
+            <Code line={item.line} tokens={item.line.kind === 'del' ? tokens.old : tokens.new} side={item.line.kind === 'del' ? 'old' : 'new'} />
+          </div>
+        ),
+      )}
+      {chunks.sentinel}
     </div>
   );
 }
