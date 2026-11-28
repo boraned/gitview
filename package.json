@@ -15,7 +15,7 @@
   "scripts": {
     "build": "tsc -p . && vite build",
     "start": "npm run build && electron .",
-    "test": "node --test test/unit/",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test test/unit/",
     "test:e2e": "xvfb-run -a -s \"-screen 0 1480x940x24\" node --test --test-concurrency=1 test/e2e/",
     "check": "npm test && npm run build && npm run test:e2e",
     "dist": "npm run build && electron-builder --linux --publish never"

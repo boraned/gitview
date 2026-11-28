@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowUp, ChevronDown, ChevronRight, CircleAlert, Folder, FolderPlus, GitBranch, History, House,
-  FolderTree, Layers, ListFilter, PanelLeft, PanelLeftClose, RefreshCw, RotateCcw, Search, Settings2, X,
+  ArrowDown, ArrowUp, ChevronDown, ChevronRight, CircleAlert, Folder, FolderOpen, FolderPlus, FoldVertical, GitBranch,
+  History, House, FolderTree, Layers, List, ListFilter, ListTree, PanelLeft, PanelLeftClose, RefreshCw, RotateCcw, Search,
+  Settings2, UnfoldVertical, X,
 } from 'lucide-react';
 import { COMPACT, NARROW, useResizer, useStored, useWindowWidth } from '../lib/layout';
 import type { ChangedFile, FileListing, Prefs, Project, Repo, ScanResult, Status } from '../types';
@@ -11,6 +12,8 @@ import { FileIcon, LineStats, Spinner, StatusBadge } from './bits';
 import { DiffPanel, type PanelTarget } from './DiffPanel';
 import { HistoryView } from './HistoryView';
 import { FilesView } from './FilesView';
+import { buildChangeTree, dirPaths, flattenTree, type ChangeDir } from '../lib/changeTree';
+import { useChunks } from '../lib/chunks';
 
 type Filter = 'all' | 'code' | 'assets';
 
@@ -19,6 +22,14 @@ interface Row {
   repo: Repo;
   file: ChangedFile;
 }
+
+type Entry =
+  | { kind: 'group'; key: string; group: { repo: Repo; rows: Row[] }; open: boolean }
+  | { kind: 'dir'; key: string; repo: Repo; dir: ChangeDir<Row>; depth: number; open: boolean }
+  | { kind: 'file'; key: string; row: Row; depth: number }; // depth -1: flat list row
+
+const INDENT = 14;
+const dirKey = (root: string, dir: string) => `${root}\u0000${dir}/`;
 
 const GODOT_META = /\.(uid|import)$/i;
 const STATUS_ORDER: Record<string, number> = { '!': 0, M: 1, R: 2, A: 3, U: 4, D: 5, C: 6, T: 7 };
@@ -71,7 +82,7 @@ function Sidebar({ project, scan, activeRoot, onRoot, onAddFolder, onResetBaseli
                     : repo.kind === 'git'
                       ? (
                         <>
-                          {repo.branch && repo.branch !== repo.name && repo.branch !== repo.name
+                          {repo.branch && repo.branch !== repo.name
                             ? repo.branch
                             : repo.branch && repo.oid
                               ? `at ${repo.oid.slice(0, 7)}`
@@ -272,7 +283,57 @@ export function ProjectView({ project, prefs, onPrefs, onHome, onSettings, onPro
     return out;
   }, [rows]);
 
-  const visibleRows = useMemo(() => groups.flatMap((g) => (collapsed.has(g.repo.path) ? [] : g.rows)), [groups, collapsed]);
+  // ------------------------------------------------------------- folder tree (or flat list)
+
+  const treeMode = prefs.listMode === 'tree';
+  const searching = query.trim() !== '';
+  const showGroupHeads = (scan?.repos.length ?? 0) > 1 && !activeRoot;
+  const trees = useMemo(
+    () => new Map(groups.map((g) => [g.repo.path, buildChangeTree(g.rows, (r) => r.file.path, (r) => r.file)])),
+    [groups],
+  );
+
+  const entries = useMemo<Entry[]>(() => {
+    const out: Entry[] = [];
+    for (const g of groups) {
+      const groupOpen = !collapsed.has(g.repo.path);
+      if (showGroupHeads) out.push({ kind: 'group', key: `group\u0000${g.repo.path}`, group: g, open: groupOpen });
+      if (showGroupHeads && !groupOpen) continue;
+      if (!treeMode) {
+        for (const row of g.rows) out.push({ kind: 'file', key: row.key, row, depth: -1 });
+        continue;
+      }
+      const tree = trees.get(g.repo.path)!;
+      // a search shows every match, whatever was folded
+      for (const item of flattenTree(tree, (d) => searching || !collapsed.has(dirKey(g.repo.path, d.path)))) {
+        if (item.kind === 'dir') out.push({ kind: 'dir', key: dirKey(g.repo.path, item.dir.path), repo: g.repo, dir: item.dir, depth: item.depth, open: item.open });
+        else out.push({ kind: 'file', key: item.row.key, row: item.row, depth: item.depth });
+      }
+    }
+    return out;
+  }, [groups, collapsed, showGroupHeads, treeMode, trees, searching]);
+
+  const visibleRows = useMemo(() => entries.flatMap((e) => (e.kind === 'file' ? [e.row] : [])), [entries]);
+  const listChunks = useChunks(entries.length, `${project.id}:${activeRoot}:${filter}:${query}:${prefs.listMode}:${prefs.sort}`, 400);
+  const ensureEntry = listChunks.ensure;
+
+  const toggleKey = useCallback((key: string) => {
+    setCollapsed((s) => {
+      const n = new Set(s);
+      if (n.has(key)) n.delete(key);
+      else n.add(key);
+      return n;
+    });
+  }, []);
+
+  const allDirKeys = useMemo(() => [...trees].flatMap(([root, tree]) => dirPaths(tree).map((d) => dirKey(root, d))), [trees]);
+  const setAllDirs = useCallback((open: boolean) => {
+    setCollapsed((s) => {
+      const n = new Set([...s].filter((k) => !k.includes('\u0000'))); // keep folded folder groups
+      if (!open) for (const k of allDirKeys) n.add(k);
+      return n;
+    });
+  }, [allDirKeys]);
 
   // keep a valid selection
   useEffect(() => {
@@ -288,10 +349,27 @@ export function ProjectView({ project, prefs, onPrefs, onHome, onSettings, onPro
       if (!visibleRows.length) return;
       const i = visibleRows.findIndex((r) => r.key === selected);
       const next = visibleRows[Math.max(0, Math.min(visibleRows.length - 1, (i === -1 ? -1 : i) + delta))];
+      ensureEntry(entries.findIndex((e) => e.key === next.key));
       setSelected(next.key);
       requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(next.key)}"]`)?.scrollIntoView({ block: 'nearest' }));
     },
-    [visibleRows, selected],
+    [visibleRows, selected, entries, ensureEntry],
+  );
+
+  // ← folds the folder holding the selected file, → opens it again
+  const foldSelected = useCallback(
+    (open: boolean) => {
+      const row = allRows.find((r) => r.key === selected);
+      if (!treeMode || searching || !row) return;
+      const dir = splitPath(row.file.path).dir;
+      if (!dir) return;
+      // the row that holds the file is its own folder, or the compacted chain ending there
+      const key = dirKey(row.repo.path, dir);
+      const has = collapsed.has(key);
+      if (open === has) toggleKey(key);
+      if (open) requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(row.key)}"]`)?.scrollIntoView({ block: 'nearest' }));
+    },
+    [allRows, selected, treeMode, searching, collapsed, toggleKey],
   );
 
   useEffect(() => {
@@ -342,11 +420,21 @@ export function ProjectView({ project, prefs, onPrefs, onHome, onSettings, onPro
       } else if (tab === 'changes' && (e.key === 'ArrowUp' || e.key === 'k')) {
         e.preventDefault();
         move(-1);
+      } else if (tab === 'changes' && !(narrow && showFile) && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        foldSelected(e.key === 'ArrowRight');
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [move, refresh, onHome, tab, toggleSidebar, sidebarOverlay, narrow, showFile, focus, setFocus]);
+  }, [move, foldSelected, refresh, onHome, tab, toggleSidebar, sidebarOverlay, narrow, showFile, focus, setFocus]);
+
+  useEffect(() => {
+    document.title = `${project.name} — gitview`;
+    return () => {
+      document.title = 'gitview';
+    };
+  }, [project.name]);
 
   // ------------------------------------------------------------- panel target
 
@@ -464,6 +552,14 @@ export function ProjectView({ project, prefs, onPrefs, onHome, onSettings, onPro
                       {f === 'all' ? 'All' : f === 'code' ? 'Text' : 'Assets'} <span>{num(counts[f])}</span>
                     </button>
                   ))}
+                  <div className="segmented view-mode">
+                    <button className={treeMode ? 'on' : ''} title="Group by folder" onClick={() => onPrefs({ listMode: 'tree' })}>
+                      <ListTree size={14} />
+                    </button>
+                    <button className={treeMode ? '' : 'on'} title="Flat list" onClick={() => onPrefs({ listMode: 'list' })}>
+                      <List size={14} />
+                    </button>
+                  </div>
                   <div className="sort" title="Sort">
                     <ListFilter size={13} />
                     <select value={prefs.sort} onChange={(e) => onPrefs({ sort: e.target.value as Prefs['sort'] })}>
@@ -484,6 +580,17 @@ export function ProjectView({ project, prefs, onPrefs, onHome, onSettings, onPro
                     </>
                   ) : null}
                 </span>
+                <span className="summary-tools">
+                {treeMode && !searching && allDirKeys.length ? (
+                  <span className="tree-tools">
+                    <button className="icon-btn sm" title="Expand all folders" onClick={() => setAllDirs(true)}>
+                      <UnfoldVertical size={13} />
+                    </button>
+                    <button className="icon-btn sm" title="Collapse all folders" onClick={() => setAllDirs(false)}>
+                      <FoldVertical size={13} />
+                    </button>
+                  </span>
+                ) : null}
                 <button
                   className={`toggle-chip ${prefs.showGodotMeta ? '' : 'on'}`}
                   onClick={() => onPrefs({ showGodotMeta: !prefs.showGodotMeta })}
@@ -492,6 +599,7 @@ export function ProjectView({ project, prefs, onPrefs, onHome, onSettings, onPro
                   <span className="tick" />
                   Hide .uid/.import{counts.hiddenMeta ? ` · ${num(counts.hiddenMeta)}` : ''}
                 </button>
+                </span>
               </div>
               <div className="file-list" ref={listRef}>
                 {!scan ? (
@@ -510,57 +618,65 @@ export function ProjectView({ project, prefs, onPrefs, onHome, onSettings, onPro
                     ) : null}
                   </div>
                 ) : (
-                  groups.map((g) => {
-                    const isCollapsed = collapsed.has(g.repo.path);
-                    return (
-                      <div className="group" key={g.repo.path}>
-                        {scan.repos.length > 1 && !activeRoot ? (
-                          <button
-                            className="group-head"
-                            onClick={() =>
-                              setCollapsed((s) => {
-                                const n = new Set(s);
-                                if (n.has(g.repo.path)) n.delete(g.repo.path);
-                                else n.add(g.repo.path);
-                                return n;
-                              })
-                            }
-                          >
-                            {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                  <>
+                    {entries.slice(0, listChunks.shown).map((entry) => {
+                      if (entry.kind === 'group') {
+                        const g = entry.group;
+                        return (
+                          <button key={entry.key} className="group-head" onClick={() => toggleKey(g.repo.path)}>
+                            {entry.open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                             <span className="group-name">{g.repo.name}</span>
                             {g.repo.branch && g.repo.branch !== g.repo.name ? <span className="group-branch">{g.repo.branch}</span> : null}
                             <span className="group-count">{g.rows.length}</span>
                           </button>
-                        ) : null}
-                        {!isCollapsed
-                          ? g.rows.map((row) => {
-                              const { dir, name } = splitPath(row.file.path);
-                              return (
-                                <button
-                                  key={row.key}
-                                  data-key={row.key}
-                                  className={`file-row ${row.key === selected ? 'on' : ''} ${row.file.status === 'D' ? 'deleted' : ''}`}
-                                  onClick={() => {
-                                    setSelected(row.key);
-                                    if (narrow) setShowFile(true);
-                                  }}
-                                  title={row.file.path}
-                                >
-                                  <FileIcon category={row.file.category} />
-                                  <span className="file-main">
-                                    <span className="file-name">{name}</span>
-                                    <span className="file-dir">{shortDir(dir)}</span>
-                                  </span>
-                                  <LineStats added={row.file.added} removed={row.file.removed} />
-                                  {row.file.staged ? <span className="staged-dot" title="Has staged changes" /> : null}
-                                  <StatusBadge status={row.file.status} />
-                                </button>
-                              );
-                            })
-                          : null}
-                      </div>
-                    );
-                  })
+                        );
+                      }
+                      if (entry.kind === 'dir') {
+                        return (
+                          <button
+                            key={entry.key}
+                            data-key={entry.key}
+                            className={`dir-row ${entry.open ? 'open' : ''}`}
+                            style={{ paddingLeft: 6 + entry.depth * INDENT }}
+                            onClick={() => toggleKey(entry.key)}
+                            title={entry.dir.path}
+                          >
+                            {entry.open ? <ChevronDown size={13} className="chev" /> : <ChevronRight size={13} className="chev" />}
+                            {entry.open ? <FolderOpen size={14} className="dir-icon" /> : <Folder size={14} className="dir-icon" />}
+                            <span className="dir-name">{entry.dir.name}</span>
+                            <LineStats added={entry.dir.added || null} removed={entry.dir.removed || null} />
+                            <span className="dir-count">{num(entry.dir.count)}</span>
+                          </button>
+                        );
+                      }
+                      const row = entry.row;
+                      const { dir, name } = splitPath(row.file.path);
+                      const nested = entry.depth >= 0;
+                      return (
+                        <button
+                          key={row.key}
+                          data-key={row.key}
+                          className={`file-row ${nested ? 'nested' : ''} ${row.key === selected ? 'on' : ''} ${row.file.status === 'D' ? 'deleted' : ''}`}
+                          style={nested ? { paddingLeft: 6 + entry.depth * INDENT + 17 } : undefined}
+                          onClick={() => {
+                            setSelected(row.key);
+                            if (narrow) setShowFile(true);
+                          }}
+                          title={row.file.path}
+                        >
+                          <FileIcon category={row.file.category} size={nested ? 14 : 15} />
+                          <span className="file-main">
+                            <span className="file-name">{name}</span>
+                            {nested ? null : <span className="file-dir">{shortDir(dir)}</span>}
+                          </span>
+                          <LineStats added={row.file.added} removed={row.file.removed} />
+                          {row.file.staged ? <span className="staged-dot" title="Has staged changes" /> : null}
+                          <StatusBadge status={row.file.status} />
+                        </button>
+                      );
+                    })}
+                    {listChunks.sentinel}
+                  </>
                 )}
               </div>
               <div className="list-foot">

@@ -15,8 +15,8 @@
 ## What it does
 
 - **Projects made of folders.** Add one or more folders as a project — Git repositories, worktrees of the same repository, or plain folders. Each project gets a card with its changed files, lines added and removed, assets, and commit activity over the last 24 hours.
-- **Git-style changes.** Every changed file with its status (`M` `A` `D` `R` `U`), grouped by folder, with search, Text/Assets filters and sorting. Staged and unstaged changes can be viewed together or separately.
-- **Real diffs.** Side-by-side or unified, syntax-highlighted, with word-level highlights and collapsible unchanged regions.
+- **Git-style changes.** Every changed file with its status (`M` `A` `D` `R` `U`), grouped into a folder tree (or a flat list) with per-folder counts and line totals, search, Text/Assets filters and sorting. Staged and unstaged changes can be viewed together or separately.
+- **Real diffs.** Side-by-side or unified, syntax-highlighted, with word-level highlights and collapsible unchanged regions. Long diffs, files and lists render in chunks as you scroll, so big changes open instantly.
 - **Assets stay simple.** Images, models, audio, fonts, archives and other binary or complex files show only their type and size — never a wall of noise.
 - **Files.** Browse every file in a project's folders as a tree, not just the changed ones: text with line numbers and highlighting, images, audio and video previewed in place, changed files marked with their status.
 - **History.** Commits from every folder in one timeline; open a commit to see its files and their diffs.
@@ -48,6 +48,7 @@ Requires `git` on your `PATH`.
 | Key | Action |
 | --- | --- |
 | `↑` `↓` / `j` `k` | Move through files or commits |
+| `←` `→` | Fold / unfold the selected file's folder |
 | `/` | Filter or find files |
 | `F` | Focus the open file (narrow windows: open it) |
 | `Esc` | Back / leave focus |

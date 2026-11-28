@@ -122,6 +122,84 @@ test('gitview end to end', async (t) => {
     await page.locator('.sidebar .folder', { hasText: 'All folders' }).click();
   });
 
+  await t.test('changes are grouped by folder; long diffs render in chunks as you scroll', async () => {
+    const nested = { 'scripts/enemy/brain.gd': 'extends Node\n', 'scripts/enemy/spawn.gd': 'extends Node\n', 'scripts/hud.gd': 'extends Control\n', 'art/ui/icons/coin.txt': 'coin\n' };
+    for (const [rel, text] of Object.entries(nested)) {
+      fs.mkdirSync(path.dirname(path.join(fx.main, rel)), { recursive: true });
+      fs.writeFileSync(path.join(fx.main, rel), text);
+    }
+    fs.writeFileSync(path.join(fx.main, 'big.txt'), Array.from({ length: 3000 }, (_, i) => `big line ${i + 1}`).join('\n') + '\n');
+    await page.locator('.sidebar .folder', { hasText: 'game' }).first().click(); // just the main folder
+    await page.locator('.top-right .icon-btn[title="Refresh (R)"]').click();
+    await page.locator('.dir-row', { hasText: 'scripts' }).waitFor();
+    await page.locator('.sort select').selectOption('path');
+    // folders first (a single-child chain is one row), then the folder's own files, each indented under its folder
+    const labels = await page.locator('.file-list > button').evaluateAll((els) =>
+      els.map((el) => (el.classList.contains('dir-row') ? `${el.querySelector('.dir-name').textContent}/ ${el.querySelector('.dir-count').textContent}` : el.querySelector('.file-name').textContent)),
+    );
+    assert.deepEqual(labels.slice(0, 7), ['art/ui/icons/ 1', 'coin.txt', 'scripts/ 3', 'enemy/ 2', 'brain.gd', 'spawn.gd', 'hud.gd']);
+    const indent = (name) => page.locator('.file-row', { hasText: name }).evaluate((el) => el.querySelector('.file-icon').getBoundingClientRect().left);
+    assert.ok((await indent('brain.gd')) > (await indent('hud.gd')) && (await indent('hud.gd')) > (await indent('notes.md')), 'deeper files sit further right');
+    // folding hides a folder's files; arrow keys fold and unfold the selected file's folder
+    await page.locator('.dir-row', { hasText: 'enemy' }).click();
+    assert.equal(await page.locator('.file-row', { hasText: 'brain.gd' }).count(), 0);
+    await page.locator('.dir-row', { hasText: 'enemy' }).click();
+    await page.locator('.file-row', { hasText: 'hud.gd' }).click();
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await page.locator('.file-row', { hasText: 'brain.gd' }).count(), 0, '← folds scripts/');
+    await page.keyboard.press('ArrowRight');
+    await page.locator('.file-row', { hasText: 'brain.gd' }).waitFor();
+    await page.locator('.summary-tools .icon-btn[title="Collapse all folders"]').click();
+    assert.equal(await page.locator('.file-row', { hasText: /brain|spawn|hud|coin/ }).count(), 0, 'every folder folds');
+    assert.equal(await page.locator('.dir-row').count(), 2, 'only the top folders are left');
+    await page.locator('.summary-tools .icon-btn[title="Expand all folders"]').click();
+    assert.equal(await page.locator('.file-row', { hasText: 'spawn.gd' }).count(), 1);
+    // the flat list still works and is remembered
+    await page.locator('.view-mode button[title="Flat list"]').click();
+    assert.equal(await page.locator('.dir-row').count(), 0);
+    await page.locator('.file-row', { hasText: 'brain.gd' }).locator('.file-dir', { hasText: 'scripts/enemy' }).waitFor();
+    await page.locator('.view-mode button[title="Group by folder"]').click();
+    await page.locator('.dir-row').first().waitFor();
+    // a 3.000-line diff starts with one chunk and grows as the pane scrolls
+    await page.locator('.file-row', { hasText: 'big.txt' }).click();
+    await page.locator('.diff .row', { hasText: 'big line 1' }).first().waitFor();
+    const rendered = () => page.locator('.diff-scroll .diff .row').count();
+    const first = await rendered();
+    assert.ok(first > 0 && first < 1000, `first chunk only (${first} rows)`);
+    for (let i = 0; i < 40 && (await rendered()) < 3000; i++) {
+      await page.locator('.diff-scroll').evaluate((el) => el.scrollTo(0, el.scrollHeight));
+      await page.waitForTimeout(60);
+    }
+    assert.equal(await rendered(), 3000, 'scrolling to the end renders every line');
+    await page.locator('.diff .row', { hasText: 'big line 3000' }).waitFor();
+    // the Files viewer reads long files the same way
+    await page.keyboard.press('3');
+    await page.locator('.files-pane .tree-row.file', { hasText: 'big.txt' }).click();
+    await page.locator('.viewer .row', { hasText: 'big line 1' }).first().waitFor();
+    const viewerRows = () => page.locator('.viewer .row').count();
+    assert.ok((await viewerRows()) < 1000, 'viewer starts with one chunk');
+    for (let i = 0; i < 40 && (await viewerRows()) < 3000; i++) {
+      await page.locator('.diff-scroll').evaluate((el) => el.scrollTo(0, el.scrollHeight));
+      await page.waitForTimeout(60);
+    }
+    assert.equal(await viewerRows(), 3000);
+    await page.keyboard.press('1');
+    await fits(page);
+    // narrow tile: the tools row and the tree still fit
+    await page.setViewportSize({ width: 300, height: 600 });
+    await page.locator('.list-pane.full .dir-row').first().waitFor();
+    await fits(page);
+    const right = await page.evaluate(() => Math.max(...[...document.querySelectorAll('.list-tools button, .list-tools select, .list-summary button')].map((n) => n.getBoundingClientRect().right)));
+    assert.ok(right <= 300, `list tools fit a 300 px window (right edge ${right})`);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('.sort select').selectOption('recent');
+    for (const rel of [...Object.keys(nested), 'big.txt']) fs.rmSync(path.join(fx.main, rel));
+    for (const dir of ['scripts', 'art']) fs.rmSync(path.join(fx.main, dir), { recursive: true, force: true });
+    await page.locator('.sidebar .folder', { hasText: 'All folders' }).click();
+    await page.locator('.top-right .icon-btn[title="Refresh (R)"]').click();
+    await page.waitForFunction(() => document.querySelectorAll('.file-row').length === 5);
+  });
+
   await t.test('history shows commits, their files and diffs', async () => {
     await page.locator('.tabs button', { hasText: 'History' }).click();
     await page.locator('.commit-row').first().waitFor();
@@ -135,6 +213,7 @@ test('gitview end to end', async (t) => {
   await t.test('Files lists every file as a tree and shows its content', async () => {
     await page.locator('.tabs button', { hasText: 'Files' }).click();
     await page.locator('.files-pane .tree-row.file').first().waitFor();
+    await page.locator('.files-pane .tree-row.file', { hasText: 'big.txt' }).waitFor({ state: 'detached' }); // re-listed on open
     // both folders, each with its own files (deleted gone.txt is not there; untracked fresh.txt is)
     assert.equal(await page.locator('.files-pane .group-head').count(), 2);
     const names = await page.locator('.files-pane .tree-row.file .tree-name').allTextContents();

@@ -15,7 +15,7 @@ const DEFAULT_PREFS = Object.freeze({
   wrap: true,
   context: 3,
   ignoreWhitespace: false,
-  listMode: 'list', // list | tree
+  listMode: 'tree', // tree (changes grouped by folder) | list
   sort: 'recent', // recent | path | status
   showGodotMeta: true,
   godotTextScenes: false,
@@ -24,7 +24,7 @@ const DEFAULT_PREFS = Object.freeze({
 });
 
 function defaults() {
-  return { version: 2, projects: [], prefs: { ...DEFAULT_PREFS }, reviewed: {}, summaries: {} };
+  return { version: 3, projects: [], prefs: { ...DEFAULT_PREFS }, reviewed: {}, summaries: {} };
 }
 
 function sanitizePrefs(input = {}) {
@@ -77,6 +77,8 @@ class Store {
         });
       }
       data.prefs = sanitizePrefs(raw.prefs || {});
+      // v3 groups changes by folder; older files saved the then-default flat list without choosing it
+      if (!(raw.version >= 3)) data.prefs.listMode = 'tree';
       data.reviewed = raw.reviewed && typeof raw.reviewed === 'object' ? raw.reviewed : {};
       data.summaries = raw.summaries && typeof raw.summaries === 'object' ? raw.summaries : {};
     }
